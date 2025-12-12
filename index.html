@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<title>Kalkulator : Rubrik Pentaksiran (v5)</title>
+
+<!-- jsPDF + autoTable -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+
+<style>
+body { font-family: Arial; padding: 8px; margin: 0; font-size:13px; max-width:760px; }
+h1 { margin:6px 0; font-size:20px; font-weight:bold; }
+
+.description {
+    font-size: 13px; color:#444; padding:8px; margin-bottom:10px;
+    background:#f2f2f2; border-left:4px solid #6a9afb; border-radius:4px; line-height:1.4;
+}
+
+/* Kriteria + Sub Box */
+.kriteria-box { border:1px solid #999; padding:8px; margin-bottom:8px; border-radius:5px; background:#fafafa; }
+
+.sub-box { 
+    display:flex; 
+    align-items:center; 
+    gap:6px; 
+    margin:4px 0;
+    padding-left:6px; 
+    border-left:3px solid #ddd; 
+    flex-wrap:nowrap;
+    overflow-x:auto;
+    white-space:nowrap;
+}
+
+.sub-box * { flex-shrink:0; }
+
+.sub-box b { min-width:80px; display:inline-block; }
+
+.input-sm { width:70px; padding:3px; font-size:12px; }
+
+button { padding:6px 10px; font-size:12px; margin:4px 2px; cursor:pointer; }
+.lock-btn { background:#007bff; color:#fff; border:none; border-radius:4px; }
+.unlock-btn { background:#d9534f; color:#fff; border:none; border-radius:4px; }
+.green-btn, .pdf-btn { background:#28a745; color:#fff; border:none; border-radius:4px; }
+
+.subtotal-highlight {
+    background:#e5f0ff; font-weight:bold; color:#003d99;
+    padding:4px 6px; border-radius:4px; display:inline-block;
+    margin-top:4px; font-size:14px;
+}
+
+/* Popup skor maks */
+#scoreModal {
+    position: fixed; top:0; left:0; width:100%; height:100%;
+    background: rgba(0,0,0,0.55);
+    display:none; justify-content:center; align-items:center;
+    z-index:9999;
+}
+.modal-content {
+    background:#fff; padding:20px; border-radius:8px; width:300px; text-align:center;
+}
+.score-grid {
+    display:grid; grid-template-columns:repeat(5, 1fr);
+    gap:10px; margin-top:15px;
+}
+.score-grid button {
+    padding:10px; background:#0066ff; color:#fff;
+    border:none; border-radius:5px; cursor:pointer;
+}
+.score-grid button:hover { background:#004dcc; }
+
+@media print { button, .controls { display:none; } body { margin:6mm; } }
+</style>
+</head>
+
+<body>
+
+<h1>Kalkulator : Rubrik Pentaksiran (v5)</h1>
+
+<div class="description">
+Aplikasi ringkas dan mesra pengguna ini memudahkan proses pengiraan markah rubrik tanpa perlu kepada formula yang rumit. Masukkan kriteria, skor dan pemberat—sistem akan mengurus selebihnya. Mudah, cepat dan tepat.
+</div>
+
+<div class="controls">
+  <!-- RUANG NAMA PELAJAR (baru, sebelum tajuk) -->
+  <label><b>Nama Pelajar:</b></label><br>
+  <input type="text" id="namaPelajar" style="width:96%;" placeholder="Masukkan nama pelajar (cth: Ahmad bin Ali)"><br><br>
+
+  <label><b>Tajuk Penilaian:</b></label><br>
+  <input type="text" id="tajuk" style="width:96%;" placeholder="cth: Penilaian Amali Sistem Automasi"><br><br>
+
+  <label><b>Bilangan Kriteria:</b></label>
+  <input type="number" id="numKriteria" class="input-sm" min="1">
+  <button onclick="generateKriteria()">Jana</button>
+</div>
+
+<div id="rubrikForm"></div>
+
+<div style="margin-top:15px; text-align:center;">
+  <button class="green-btn" onclick="kiraJumlah()">Kira Jumlah Markah</button>
+</div>
+
+<div style="margin-top:10px;">
+  <label class="result">Jumlah Markah: <span id="totalMarkah">0.00</span></label>
+</div>
+
+<div style="margin-top:10px;">
+  <label><b>Peratus Pemberat (%):</b></label>
+  <input type="number" id="pemberat" class="input-sm" min="0" max="100" value="0" oninput="computeCAP()">
+</div>
+
+<div style="margin-top:8px;">
+  <label class="result">Jumlah Markah Pemberat CAP: <span id="capMarkah">0.00</span></label>
+</div>
+
+<div style="margin-top:20px; text-align:center;">
+  <button class="pdf-btn" onclick="exportPDF()">Simpan PDF</button>
+</div>
+
+<footer style="margin-top:20px; text-align:center; font-size:14px; font-weight:bold; color:#444; padding-top:10px; border-top:1px solid #ccc;">
+    Terima kasih dan senyum selalu 😊
+</footer>
+
+<!-- POPUP -->
+<div id="scoreModal">
+  <div class="modal-content">
+      <h3>Pilih Skor Maksimum</h3>
+      <div class="score-grid" id="scoreGrid"></div>
+  </div>
+</div>
+
+<script>
+/* Helper: sanitize filename (replace spaces with underscore; remove unsafe chars) */
+function sanitizeFilename(s) {
+  if (!s) return 'file';
+  return s.trim()
+          .replace(/\s+/g, '_')                // spaces => _
+          .replace(/[^a-zA-Z0-9_\-\.]/g, '')   // remove unwanted chars
+          .substring(0, 120);                  // limit length
+}
+
+/* State for modal */
+let currentI = 0, currentJ = 0;
+
+/* --------------------------
+   GENERATE KRITERIA
+-------------------------- */
+function generateKriteria() {
+  const n = Number(document.getElementById('numKriteria').value) || 0;
+  const form = document.getElementById('rubrikForm');
+  form.innerHTML = '';
+
+  for (let i = 1; i <= n; i++) {
+    form.insertAdjacentHTML('beforeend', `
+      <div class="kriteria-box" id="kbox_${i}" data-markah="0.00">
+        <b>Kriteria ${i}</b><br>
+
+        Markah Penuh Kriteria:
+        <input type="number" id="k_total_${i}" class="input-sm" oninput="computeKriteria(${i})">
+
+        &nbsp; Bil SK:
+        <input type="number" id="sub_${i}" class="input-sm" min="1" onchange="generateSub(${i})">
+
+        <div style="float:right;">
+            <button class="lock-btn" id="lockbtn_${i}" onclick="lockAll(${i})">Kunci SK dan Skor</button>
+            <button class="unlock-btn" id="unlockbtn_${i}" onclick="unlockAll(${i})" style="display:none;">Buka SK & Skor</button>
+        </div>
+
+        <div id="subArea_${i}" style="margin-top:6px;"></div>
+
+        <div id="result_${i}" class="result">
+            <span class="subtotal-highlight">Jumlah Kriteria ${i}: 0.00</span>
+        </div>
+      </div>
+    `);
+  }
+
+  // reset totals
+  updateTotal();
+}
+
+/* --------------------------
+   GENERATE SUB (SK)
+-------------------------- */
+function generateSub(i) {
+  const bil = Number(document.getElementById(`sub_${i}`).value) || 0;
+  const area = document.getElementById(`subArea_${i}`);
+  area.innerHTML = '';
+
+  for (let j = 1; j <= bil; j++) {
+    area.insertAdjacentHTML('beforeend', `
+      <div class="sub-box" id="subbox_${i}_${j}">
+        <b>SK ${j}</b>
+
+        Markah Penuh:
+        <input type="number" id="sk_markah_${i}_${j}" class="input-sm" oninput="computeSK(${i},${j})">
+
+        Skor Maks:
+        <button class="green-btn" id="max_${i}_${j}" onclick="openMaxPopup(${i},${j})">4</button>
+
+        Skor:
+        <input type="number" id="s_${i}_${j}" class="input-sm" min="1" max="4" oninput="computeSK(${i},${j})">
+
+        Markah:
+        <span id="sk_result_${i}_${j}" style="width:60px; display:inline-block; text-align:right;">0.0</span>
+      </div>
+    `);
+  }
+
+  computeKriteria(i);
+}
+
+/* --------------------------
+   POPUP SKOR MAKSIMUM
+-------------------------- */
+function openMaxPopup(i, j) {
+  currentI = i; currentJ = j;
+  const modal = document.getElementById('scoreModal');
+  const grid = document.getElementById('scoreGrid');
+  grid.innerHTML = '';
+  for (let k = 1; k <= 10; k++) {
+    const btn = document.createElement('button');
+    btn.textContent = k;
+    btn.onclick = function() { setMax(k); };
+    grid.appendChild(btn);
+  }
+  modal.style.display = 'flex';
+}
+
+function setMax(k) {
+  const btn = document.getElementById(`max_${currentI}_${currentJ}`);
+  if (btn) btn.textContent = k;
+  const skorInput = document.getElementById(`s_${currentI}_${currentJ}`);
+  if (skorInput) {
+    skorInput.max = k;
+    if (Number(skorInput.value) > k) skorInput.value = k;
+  }
+  document.getElementById('scoreModal').style.display = 'none';
+  computeSK(currentI, currentJ);
+}
+
+/* --------------------------
+   KIRA MARKAH SK (1 decimal)
+-------------------------- */
+function computeSK(i, j) {
+  const full = Number(document.getElementById(`sk_markah_${i}_${j}`).value) || 0;
+  const skor = Number(document.getElementById(`s_${i}_${j}`).value) || 0;
+  const max = Number(document.getElementById(`max_${i}_${j}`).textContent) || 1;
+
+  let validSkor = skor;
+  if (validSkor < 1 && full > 0) validSkor = 1;
+  if (validSkor > max) validSkor = max;
+
+  const mark = (validSkor / max) * full;
+  const resEl = document.getElementById(`sk_result_${i}_${j}`);
+  if (resEl) resEl.innerText = mark.toFixed(1);
+
+  computeKriteria(i);
+}
+
+/* --------------------------
+   KIRA KRTITERIA (Jumlah Kriteria -> 2 decimals)
+-------------------------- */
+function computeKriteria(i) {
+  const bil = Number(document.getElementById(`sub_${i}`).value) || 0;
+  let sum = 0, sumFull = 0;
+
+  for (let j = 1; j <= bil; j++) {
+    sum += Number(document.getElementById(`sk_result_${i}_${j}`)?.innerText) || 0;
+    sumFull += Number(document.getElementById(`sk_markah_${i}_${j}`)?.value) || 0;
+  }
+
+  const kTotalDeclared = Number(document.getElementById(`k_total_${i}`).value) || 0;
+  let finalMark = sum;
+  if (sumFull > 0 && kTotalDeclared > 0) finalMark = (sum / sumFull) * kTotalDeclared;
+
+  // PAPARAN 2 tempat perpuluhan untuk Jumlah Kriteria
+  const res = document.getElementById(`result_${i}`);
+  if (res) res.innerHTML = `<span class="subtotal-highlight">Jumlah Kriteria ${i}: ${finalMark.toFixed(2)}</span>`;
+
+  // SIMPAN data-markah 2 perpuluhan
+  const box = document.getElementById(`kbox_${i}`);
+  if (box) box.setAttribute('data-markah', finalMark.toFixed(2));
+
+  updateTotal();
+}
+
+/* --------------------------
+   TOTAL & CAP (Jumlah Markah -> 2 decimals; CAP -> 2 decimals)
+-------------------------- */
+function updateTotal() {
+  const n = Number(document.getElementById('numKriteria').value) || 0;
+  let total = 0;
+  for (let i = 1; i <= n; i++) {
+    total += Number(document.getElementById(`kbox_${i}`).getAttribute('data-markah')) || 0;
+  }
+  // PAPARAN 2 perpuluhan
+  document.getElementById('totalMarkah').innerText = total.toFixed(2);
+  computeCAP();
+}
+
+function computeCAP() {
+  const total = Number(document.getElementById('totalMarkah').innerText) || 0;
+  const pemberat = Number(document.getElementById('pemberat').value) || 0;
+  const cap = (total / 100) * pemberat;
+  document.getElementById('capMarkah').innerText = cap.toFixed(2);
+}
+
+function kiraJumlah() {
+  updateTotal();
+  alert("Kiraan jumlah markah telah dikemaskini.");
+}
+
+/* --------------------------
+   LOCK / UNLOCK (betulkan rujukan element)
+-------------------------- */
+function lockAll(i) {
+  const bil = Number(document.getElementById(`sub_${i}`).value) || 0;
+  for (let j = 1; j <= bil; j++) {
+    const fullEl = document.getElementById(`sk_markah_${i}_${j}`);
+    const maxBtn = document.getElementById(`max_${i}_${j}`);
+    if (fullEl) { fullEl.disabled = true; fullEl.style.background = '#eee'; }
+    if (maxBtn) { maxBtn.disabled = true; maxBtn.style.opacity = '0.6'; }
+  }
+  const lockBtn = document.getElementById(`lockbtn_${i}`);
+  const unlockBtn = document.getElementById(`unlockbtn_${i}`);
+  if (lockBtn) lockBtn.style.display = 'none';
+  if (unlockBtn) unlockBtn.style.display = 'inline-block';
+}
+
+function unlockAll(i) {
+  const bil = Number(document.getElementById(`sub_${i}`).value) || 0;
+  for (let j = 1; j <= bil; j++) {
+    const fullEl = document.getElementById(`sk_markah_${i}_${j}`);
+    const maxBtn = document.getElementById(`max_${i}_${j}`);
+    if (fullEl) { fullEl.disabled = false; fullEl.style.background = ''; }
+    if (maxBtn) { maxBtn.disabled = false; maxBtn.style.opacity = '1'; }
+  }
+  const lockBtn = document.getElementById(`lockbtn_${i}`);
+  const unlockBtn = document.getElementById(`unlockbtn_${i}`);
+  if (lockBtn) lockBtn.style.display = 'inline-block';
+  if (unlockBtn) unlockBtn.style.display = 'none';
+}
+
+/* Tutup popup bila klik luar */
+document.getElementById('scoreModal').addEventListener('click', function(e){
+  if (e.target.id === 'scoreModal') this.style.display = 'none';
+});
+
+/* --------------------------
+   EXPORT PDF (nama fail = nama_pelajar_tajuk.pdf ; TARIKH & MASA DIBUANG)
+-------------------------- */
+async function exportPDF() {
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF('p','mm','a4');
+  const margin = 14;
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  let y = 18;
+
+  pdf.setFontSize(14);
+  pdf.text('LAPORAN PENILAIAN', pageWidth/2, y, { align: 'center' });
+  y += 7;
+
+  pdf.setFontSize(10);
+  const nama = document.getElementById('namaPelajar').value || 'tanpa_nama';
+  const tajukVal = document.getElementById('tajuk').value || 'Penilaian';
+  pdf.text(`Nama Pelajar: ${nama}`, margin, y);
+  pdf.text(`Tajuk: ${tajukVal}`, pageWidth - margin, y, { align: 'right' });
+  y += 6;
+
+  // garis pemisah (tanpa tarikh)
+  pdf.line(margin, y, pageWidth - margin, y);
+  y += 6;
+
+  const rows = [];
+  const n = Number(document.getElementById('numKriteria').value) || 0;
+  for (let i = 1; i <= n; i++) {
+    const bil = Number(document.getElementById(`sub_${i}`).value) || 0;
+    for (let j = 1; j <= bil; j++) {
+      rows.push([
+        `K${i}`,
+        `SK ${j}`,
+        Number(document.getElementById(`sk_markah_${i}_${j}`).value) || 0,
+        Number(document.getElementById(`s_${i}_${j}`).value) || 0,
+        Number(document.getElementById(`sk_result_${i}_${j}`).innerText).toFixed(1)
+      ]);
+    }
+    rows.push(['', `Jumlah Kriteria ${i}`, '', '', document.getElementById(`kbox_${i}`).getAttribute('data-markah')]);
+  }
+
+  pdf.autoTable({
+    startY: y,
+    head: [['Kriteria','SK','Full','Skor','Markah']],
+    body: rows,
+    styles: { fontSize: 9 },
+    headStyles: { fillColor: [106,154,251], textColor: 255 },
+    didParseCell: function(data) {
+      if (String(data.row.raw[1]).includes('Jumlah Kriteria')) {
+        data.cell.styles.fillColor = [220,235,255];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.textColor = [0,60,130];
+      }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  const finalY = pdf.lastAutoTable ? pdf.lastAutoTable.finalY + 10 : 200;
+  pdf.setFontSize(11);
+  const total = document.getElementById('totalMarkah').innerText || '0.00';
+  const cap = document.getElementById('capMarkah').innerText || '0.00';
+
+  pdf.text(`Jumlah Markah: ${total}`, margin, finalY);
+  pdf.text(`Jumlah Markah Pemberat CAP: ${cap}`, margin, finalY + 7);
+
+  // build filename: nama_tajuk.pdf (sanitized)
+  const filename = sanitizeFilename(nama) + '_' + sanitizeFilename(tajukVal) + '.pdf';
+  pdf.save(filename);
+}
+
+/* OPTIONAL: Enter pada input skor lompat ke SK seterusnya (auto-next) */
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Enter') {
+    const active = document.activeElement;
+    if (!active) return;
+    const id = active.id || '';
+    if (id.startsWith('s_')) {
+      e.preventDefault();
+      const parts = id.split('_');
+      if (parts.length === 3) {
+        const i = Number(parts[1]), j = Number(parts[2]);
+        const next = document.getElementById(`s_${i}_${j+1}`);
+        if (next) { next.focus(); }
+        else {
+          const n = Number(document.getElementById('numKriteria').value) || 0;
+          let moved = false;
+          for (let ii = i+1; ii <= n; ii++) {
+            const subCount = Number(document.getElementById(`sub_${ii}`)?.value) || 0;
+            if (subCount >= 1) {
+              const nxt = document.getElementById(`s_${ii}_1`);
+              if (nxt) { nxt.focus(); moved = true; break; }
+            }
+          }
+          if (!moved) active.blur();
+        }
+      }
+    }
+  }
+});
+</script>
+
+</body>
+</html>
